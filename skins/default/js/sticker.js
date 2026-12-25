@@ -148,6 +148,11 @@
 		});
 
 		this.root.addEventListener('click', function(e) {
+			/* picker.click()으로 발생한 클릭이 올라와 교체 대상을 초기화하지 않도록 무시한다. */
+			if (e.target === self.picker) {
+				return;
+			}
+
 			var action = e.target.closest('[data-action]');
 			if (action) {
 				e.preventDefault();

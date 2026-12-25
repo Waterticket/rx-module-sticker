@@ -16,6 +16,11 @@ class stickerView extends sticker
 			$oModuleModel = ModuleModel::getInstance();
 			$sticker_info = $oModuleModel->getModuleInfoByMid('sticker');
 			$this->module_info = $sticker_info;
+
+			// 스티커 모듈의 정보와 권한을 기준으로 처리한다.
+			$this->module_srl = $sticker_info->module_srl ?? null;
+			$this->grant = ModuleModel::getGrant($sticker_info, $this->user, $this->xml_info);
+			Context::set('grant', $this->grant);
 		}
 
 		$template_path = sprintf("%sskins/%s/", $this->module_path, $this->module_info->skin);

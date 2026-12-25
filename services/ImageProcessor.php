@@ -18,13 +18,15 @@ class ImageProcessor
 {
 	const CODE_IMAGE_TOO_SMALL = 2;
 	const CODE_IMAGE_TOO_LARGE = 3;
+	const MAX_GIF_FRAMES = 500;
+	const MAX_GIF_TOTAL_PIXELS = 100000000;
 	const ORIGINAL_GIF_DELETE_DELAY = 300;
 
 	/**
 	 * 업로드된 파일이 처리 가능한 이미지인지 검증한다.
 	 *
 	 * @return object|false|int 검증 통과 시 object, 확장자/포맷 불량 시 false,
-	 *                          최소 크기 미달 시 CODE_IMAGE_TOO_SMALL, 4K 초과 시 CODE_IMAGE_TOO_LARGE
+	 *                          최소 크기 미달 시 CODE_IMAGE_TOO_SMALL, 4K 초과 또는 GIF 프레임 과다 시 CODE_IMAGE_TOO_LARGE
 	 */
 	public static function validate(string $uploaded_filename, string $source_filename, object $module_config)
 	{
@@ -50,6 +52,24 @@ class ImageProcessor
 		if ($width > 4096 || $height > 2160)
 		{
 			return self::CODE_IMAGE_TOO_LARGE;
+		}
+
+		// 프레임 수와 전체 픽셀 수(화면 크기 x 프레임 수)를 제한한다. 프레임 수는 변환에 쓰는 라이브러리의 파서로 센다.
+		if ($mime === 'image/gif')
+		{
+			require_once __DIR__ . '/../sticker.lib.php';
+			try
+			{
+				$frames = count((new \Imagecraft\Engine\PhpGd\Extension\Gif\GifExtractor())->extractFromStream($uploaded_filename));
+			}
+			catch (\Imagecraft\Exception\FileParseException $e)
+			{
+				return false;
+			}
+			if ($frames > self::MAX_GIF_FRAMES || $frames * $width * $height > self::MAX_GIF_TOTAL_PIXELS)
+			{
+				return self::CODE_IMAGE_TOO_LARGE;
+			}
 		}
 
 		if ($mime === 'image/gif' && $file_ext[0] !== '.gif')
@@ -144,6 +164,21 @@ class ImageProcessor
 			throw new \RuntimeException('sticker image conversion failed on background processing: ' . $args->uploaded_filename);
 		}
 
+		// 변환하는 동안 이미지가 교체되거나 삭제되었다면 새 이미지를 덮어쓰지 않고 변환 결과만 정리한다.
+		$output = executeQuery('sticker.getStickerFileByStickerFileSrl', (object)[
+			'sticker_file_srl' => $args->sticker_file_srl,
+		]);
+		if ($output->toBool() && intval($output->data->file_srl ?? 0) !== intval($args->file_srl))
+		{
+			\FileHandler::removeFile($result->url);
+			if (!empty($result->original_gif_url))
+			{
+				\FileHandler::removeFile(substr($result->url, 0, -4) . '.webp');
+				\FileHandler::removeFile($result->original_gif_url);
+			}
+			return;
+		}
+
 		self::finalizeFile($args->file_srl, $result);
 
 		$output = executeQuery('sticker.updateStickerFile', (object)[
@@ -176,20 +211,18 @@ class ImageProcessor
 
 		Queue::addTaskAt(time() + self::ORIGINAL_GIF_DELETE_DELAY, self::class . '::deleteOriginalGifAsync', (object)[
 			'sticker_file_srl' => $args->sticker_file_srl,
-			'file_srl' => $args->file_srl,
 			'original_gif_url' => $result->original_gif_url,
-			'converted_mp4_url' => $result->url,
 		]);
 	}
 
 	/**
-	 * 예약된 원본 GIF 삭제 작업. 변환 후 스티커가 수정 또는 삭제된 경우에는 원본을
-	 * 건드리지 않는다. 이 확인이 없으면 수정 등을 통해 같은 슬롯에 재업로드된 파일을
-	 * 잘못 삭제할 수 있다.
+	 * 예약된 원본 GIF 삭제 작업. 변환 후 스티커가 수정 또는 삭제되었더라도 원본은 더 이상
+	 * 쓰이지 않으므로 삭제한다. 파일명은 업로드마다 무작위로 정해져 재업로드된 파일과 겹치지
+	 * 않으며, 스티커가 아직 원본을 가리키고 있을 때만 남겨둔다.
 	 */
 	public static function deleteOriginalGifAsync(object $args): void
 	{
-		if (empty($args->sticker_file_srl) || empty($args->file_srl) || empty($args->original_gif_url) || empty($args->converted_mp4_url))
+		if (empty($args->sticker_file_srl) || empty($args->original_gif_url))
 		{
 			return;
 		}
@@ -197,8 +230,7 @@ class ImageProcessor
 		$output = executeQuery('sticker.getStickerFileByStickerFileSrl', (object)[
 			'sticker_file_srl' => $args->sticker_file_srl,
 		]);
-		$current = $output->data ?? null;
-		if (!$output->toBool() || !$current || intval($current->file_srl) !== intval($args->file_srl) || $current->url !== $args->converted_mp4_url)
+		if (!$output->toBool() || ($output->data->url ?? '') === $args->original_gif_url)
 		{
 			return;
 		}

@@ -21,6 +21,11 @@ class stickerController extends sticker
 
 		$this->module_config = $oStickerModel->getConfig();
 		$this->module_config->start_time = date('YmdHis');
+
+		// 스티커 모듈의 정보와 권한을 기준으로 처리한다.
+		$sticker_info = ModuleModel::getModuleInfoByMid('sticker');
+		$this->module_srl = $sticker_info->module_srl ?? null;
+		$this->grant = ModuleModel::getGrant($sticker_info, $this->user, $this->xml_info);
 	}
 
 	function triggerDeleteMember($obj)
@@ -273,7 +278,7 @@ class stickerController extends sticker
 
 		$logged_info = Context::get('logged_info');
 
-		if ($module_config->cmt_allow_modify === "N" && (!$logged_info || ($logged_info && !$logged_info->is_admin)))
+		if ($module_config->cmt_allow_modify === "N" && (!$logged_info || ($logged_info && $logged_info->is_admin !== 'Y')))
 		{
 			$oCommentModel = CommentModel::getInstance();
 			$oComment = $oCommentModel->getComment($obj->comment_srl);
@@ -297,6 +302,13 @@ class stickerController extends sticker
 			{
 				return $this->createObject(-1, 'invalid sticker');
 			}
+
+			$isUsable = $this->_checkUsableSticker($match[1]);
+			if (!$isUsable)
+			{
+				return $this->createObject(-1, 'disalbe sticker');
+			}
+
 			if ($module_config->cmt_max_sticker_count != 0)
 			{
 				$writeStickeCount = $oStickerModel->getCommentSticekrCountByDocumentSrl($obj->document_srl, $member_srl);
@@ -439,90 +451,130 @@ class stickerController extends sticker
 			return $this->createObject(-1, 'msg_access_denied');
 		}
 
-		$oStickerModel = StickerModel::getInstance();
-		$sticker = $oStickerModel->getSticker($sticker_srl);
-		if (!$sticker)
-		{
-			return $this->createObject(-1, 'msg_invalid_sticker');
-		}
+		$sticker_srl = (int)$sticker_srl;
+		$point_changed_members = array();
+		$is_completed = false;
 
-		$start_date = (int)$sticker->start_date;
-		$end_date = (int)$sticker->end_date;
-		$date = (int)$this->module_config->start_time;
-		$bought_count = $sticker->bought_count;
-		$buy_limit = $sticker->buy_limit;
-		$status = $sticker->status;
-		if ($buy_limit > 0 && $bought_count >= $buy_limit)
+		// 구매 확인부터 기록까지 한 트랜잭션으로 처리한다.
+		// 잠금은 다른 조회보다 먼저 해야 이후 조회에서 최신 값을 읽을 수 있다.
+		$oDB = DB::getInstance();
+		$oDB->begin();
+		try
 		{
-			return $this->createObject(-1, 'msg_sold_out_sticker');
-		}
-		if (($start_date && $date < $start_date) || ($end_date && $date > $end_date))
-		{
-			return $this->createObject(-1, 'msg_not_sale_date');
-		}
-		if ($status !== "PUBLIC")
-		{
-			return $this->createObject(-1, 'msg_not_sale_sticker');
-		}
+			$oDB->query('SELECT sticker_srl FROM sticker WHERE sticker_srl = ? FOR UPDATE', $sticker_srl)->fetchAll();
+			$oDB->query('SELECT member_srl FROM member WHERE member_srl = ? FOR UPDATE', $member_srl)->fetchAll();
+			$oDB->query('SELECT member_srl FROM point WHERE member_srl = ? FOR UPDATE', $member_srl)->fetchAll();
 
-		$checkBuySticker = $oStickerModel->checkBuySticker($member_srl, $sticker_srl);
-		if ($checkBuySticker)
-		{
-			return $this->createObject(-1, 'msg_already_bought_sticker');
-		}
-
-		$isDefaultSticker = $this->_checkDefaultSticker($sticker_srl);
-		if ($isDefaultSticker)
-		{
-			return $this->createObject(-1, 'msg_default_sticker');
-		}
-
-		$buyCount = $this->_getStickerBuyCount($member_srl);
-		if ($this->module_config->buy_limit != 0 && $buyCount >= $this->module_config->buy_limit)
-		{
-			return $this->createObject(-1, 'msg_exceed_bougth_count');
-		}
-
-		if (!$this->grant->free)
-		{
-			$oPointModel = PointModel::getInstance();
-			$point = intval($oPointModel->getPoint($member_srl));
-
-			if ($sticker->price > $point)
+			$oStickerModel = StickerModel::getInstance();
+			$sticker = $oStickerModel->getSticker($sticker_srl);
+			if (!$sticker)
 			{
-				return $this->createObject(-1, 'msg_not_enough_point');
+				return $this->createObject(-1, 'msg_invalid_sticker');
 			}
 
-			$this->_setBuyMemberPoint($sticker->member_srl, $logged_info->member_srl, $sticker->price);
+			$start_date = (int)$sticker->start_date;
+			$end_date = (int)$sticker->end_date;
+			$date = (int)$this->module_config->start_time;
+			$bought_count = $sticker->bought_count;
+			$buy_limit = $sticker->buy_limit;
+			$status = $sticker->status;
+			if ($buy_limit > 0 && $bought_count >= $buy_limit)
+			{
+				return $this->createObject(-1, 'msg_sold_out_sticker');
+			}
+			if (($start_date && $date < $start_date) || ($end_date && $date > $end_date))
+			{
+				return $this->createObject(-1, 'msg_not_sale_date');
+			}
+			if ($status !== "PUBLIC")
+			{
+				return $this->createObject(-1, 'msg_not_sale_sticker');
+			}
+
+			$checkBuySticker = $oStickerModel->checkBuySticker($member_srl, $sticker_srl);
+			if ($checkBuySticker)
+			{
+				return $this->createObject(-1, 'msg_already_bought_sticker');
+			}
+
+			$isDefaultSticker = $this->_checkDefaultSticker($sticker_srl);
+			if ($isDefaultSticker)
+			{
+				return $this->createObject(-1, 'msg_default_sticker');
+			}
+
+			$buyCount = $this->_getStickerBuyCount($member_srl);
+			if ($this->module_config->buy_limit != 0 && $buyCount >= $this->module_config->buy_limit)
+			{
+				return $this->createObject(-1, 'msg_exceed_bougth_count');
+			}
+
+			if (!$this->grant->free)
+			{
+				$oPointModel = PointModel::getInstance();
+				$point = intval($oPointModel->getPoint($member_srl, true));
+
+				if ($sticker->price > $point)
+				{
+					return $this->createObject(-1, 'msg_not_enough_point');
+				}
+
+				$point_changed_members = array($sticker->member_srl, $member_srl);
+				if (!$this->_setBuyMemberPoint($sticker->member_srl, $member_srl, $sticker->price))
+				{
+					return $this->createObject(-1, 'msg_fail_buy_sticker');
+				}
+			}
+
+			$date = $this->module_config->start_time;
+			$sequence = getNextSequence();
+			$expdate = $sticker->exptime ? date("YmdHis", mktime(date('H') + $sticker->exptime, date('i'), date('s'), date('m'), date('d'), date('Y'))) : null;
+
+			$args = new stdClass();
+			$args->idx = $sequence;
+			$args->member_srl = $member_srl;
+			$args->sticker_srl = $sticker_srl;
+			$args->use_point = $sticker->price;
+			$args->expdate = $expdate;
+			$args->ipaddress = $_SERVER['REMOTE_ADDR'];
+			$args->list_order = $sequence * -1;
+			$args->regdate = $date;
+			$output = executeQuery('sticker.insertBuyStickerInfo', $args);
+			if (!$output->toBool())
+			{
+				return $this->createObject(-1, 'msg_fail_buy_sticker');
+			}
+
+			$checkBuyHistoryToday = $this->_checkBuyStickerToday($member_srl, $sticker_srl);
+			if ($sticker->member_srl != $member_srl && $checkBuyHistoryToday === 0)
+			{
+				$this->_increaseStickerBuyCount($sticker_srl);
+			}
+
+			$args->type = "buySticker";
+			$this->insertStickerLog($args);
+
+			$oDB->commit();
+			$is_completed = true;
 		}
-
-		$date = $this->module_config->start_time;
-		$sequence = getNextSequence();
-		$expdate = $sticker->exptime ? date("YmdHis", mktime(date('H') + $sticker->exptime, date('i'), date('s'), date('m'), date('d'), date('Y'))) : null;
-
-		$args = new stdClass();
-		$args->idx = $sequence;
-		$args->member_srl = $member_srl;
-		$args->sticker_srl = $sticker_srl;
-		$args->use_point = $sticker->price;
-		$args->expdate = $expdate;
-		$args->ipaddress = $_SERVER['REMOTE_ADDR'];
-		$args->list_order = $sequence * -1;
-		$args->regdate = $date;
-		$output = executeQuery('sticker.insertBuyStickerInfo', $args);
-		if (!$output->toBool())
+		finally
 		{
-			return $this->createObject(-1, 'msg_fail_buy_sticker');
-		}
+			if (!$is_completed)
+			{
+				// 교착 상태가 발생하면 DB가 트랜잭션을 이미 취소했을 수 있다.
+				if ($oDB->getHandle()->inTransaction())
+				{
+					$oDB->rollback();
+				}
 
-		$checkBuyHistoryToday = $this->_checkBuyStickerToday($member_srl, $sticker_srl);
-		if ($sticker->member_srl != $member_srl && $checkBuyHistoryToday === 0)
-		{
-			$this->_increaseStickerBuyCount($sticker_srl);
+				// setPoint()가 갱신한 포인트 캐시를 취소된 DB 값으로 되돌린다.
+				foreach ($point_changed_members as $target_srl)
+				{
+					PointModel::getPoint($target_srl, true);
+					MemberController::clearMemberCache($target_srl);
+				}
+			}
 		}
-
-		$args->type = "buySticker";
-		$this->insertStickerLog($args);
 
 		$this->setMessage('success_buy_sticker');
 
@@ -831,6 +883,32 @@ class stickerController extends sticker
 			return $this->createObject(-1, 'msg_invalid_access');
 		}
 
+		// 업로드된 파일을 확인하고 용량과 형식 정보를 채운다.
+		foreach ($obj as $key => $value)
+		{
+			if (!preg_match('/^sticker_(?:main_file|file(?:_[0-9]+)?)$/', $key))
+			{
+				continue;
+			}
+
+			$files = $key === 'sticker_file' ? $value : array($value);
+			if (!is_array($files))
+			{
+				return $this->createObject(-1, 'file transfer error');
+			}
+
+			foreach ($files as $index => $file)
+			{
+				if (!is_array($file) || !is_string($file['tmp_name'] ?? null) || !is_uploaded_file($file['tmp_name']))
+				{
+					return $this->createObject(-1, 'file transfer error');
+				}
+				$files[$index]['size'] = filesize($file['tmp_name']);
+				$files[$index]['type'] = Rhymix\Framework\MIME::getContentType($file['tmp_name']);
+			}
+			$obj->{$key} = $key === 'sticker_file' ? $files : $files[0];
+		}
+
 		if ($sticker_srl)
 		{
 
@@ -1029,7 +1107,7 @@ class stickerController extends sticker
 			else if ($convert === ImageProcessor::CODE_IMAGE_TOO_LARGE)
 			{
 				$this->_deleteStickerFiles($sticker_srl);
-				return $this->createObject(-1, 'image resolution is too big');
+				return $this->createObject(-1, 'image resolution or frame count is too big');
 			}
 		}
 
@@ -1059,7 +1137,7 @@ class stickerController extends sticker
 				else if ($convert === ImageProcessor::CODE_IMAGE_TOO_LARGE)
 				{
 					$this->_deleteStickerFiles($sticker_srl);
-					return $this->createObject(-1, 'image resolution is too big');
+					return $this->createObject(-1, 'image resolution or frame count is too big');
 				}
 			}
 
@@ -1164,6 +1242,19 @@ class stickerController extends sticker
 			$file_size_accm += $value->file_size;
 		}
 
+		// 사전 검토를 사용하면 승인된 스티커의 이미지를 바꿀 때 다시 검토를 받는다.
+		// 상태는 이미지를 처리하기 전에 바꿔야 한다.
+		if ($this->module_config->before_test !== 'N' && $sticker->status === 'PUBLIC' && $logged_info->is_admin !== 'Y' && !$this->grant->manager
+			&& preg_grep('/^sticker_(?:main_file|file_[0-9]+)$/', array_keys((array)$obj)))
+		{
+			$sticker->status = 'CHECK';
+			$status_output = executeQuery('sticker.updateStickerStatus', array('sticker_srl' => $sticker_srl, 'status' => $sticker->status));
+			if (!$status_output->toBool())
+			{
+				return $status_output;
+			}
+		}
+
 		$sticker_file = $output->data;
 		$sticker_mime_type = array('image/jpeg', 'image/gif', 'image/png');
 		$file_size = $this->module_config->file_size << 10;
@@ -1251,7 +1342,7 @@ class stickerController extends sticker
 				else if ($convert === ImageProcessor::CODE_IMAGE_TOO_LARGE)
 				{
 					$this->_deleteFile($output->get('file_srl'));
-					return $this->createObject(-1, 'image resolution is too big');
+					return $this->createObject(-1, 'image resolution or frame count is too big');
 				}
 			}
 		}
@@ -1322,7 +1413,7 @@ class stickerController extends sticker
 						else if ($convert === ImageProcessor::CODE_IMAGE_TOO_LARGE)
 						{
 							$this->_deleteFile($output->get('file_srl'));
-							return $this->createObject(-1, 'image resolution is too big');
+							return $this->createObject(-1, 'image resolution or frame count is too big');
 						}
 					}
 
@@ -1383,7 +1474,7 @@ class stickerController extends sticker
 							else if ($convert === ImageProcessor::CODE_IMAGE_TOO_LARGE)
 							{
 								$this->_deleteFile($output->get('file_srl'));
-								return $this->createObject(-1, 'image resolution is too big');
+								return $this->createObject(-1, 'image resolution or frame count is too big');
 							}
 						}
 
@@ -1418,7 +1509,7 @@ class stickerController extends sticker
 							else if ($convert === ImageProcessor::CODE_IMAGE_TOO_LARGE)
 							{
 								$this->_deleteFile($output->get('file_srl'));
-								return $this->createObject(-1, 'image resolution is too big');
+								return $this->createObject(-1, 'image resolution or frame count is too big');
 							}
 						}
 					}
@@ -1474,7 +1565,7 @@ class stickerController extends sticker
 		if (config('queue.enabled') && !defined('RXQUEUE_CRON'))
 		{
 			$this->_insertSickerFile($sticker_srl, $file_srl, $validated->source_filename, $uploaded_filename, $no);
-			$this->_queueImageProcessing($sticker_srl, $file_srl, $uploaded_filename, $validated->source_filename);
+			$this->_queueImageProcessing($sticker_srl, $file_srl, $file_srl, $uploaded_filename, $validated->source_filename);
 			return true;
 		}
 
@@ -1495,13 +1586,13 @@ class stickerController extends sticker
 	 * 리사이즈/변환(후처리)을 큐에 넘긴다. 큐 워커는 별도 요청이므로 업로더의 Context가
 	 * 없다 - ImageProcessor::processAsync()가 필요로 하는 값을 여기서 모두 채워 넘긴다.
 	 */
-	function _queueImageProcessing($sticker_srl, $file_srl, $uploaded_filename, $source_filename)
+	function _queueImageProcessing($sticker_srl, $sticker_file_srl, $file_srl, $uploaded_filename, $source_filename)
 	{
 		$logged_info = Context::get('logged_info');
 
 		Queue::addTask(ImageProcessor::class . '::processAsync', (object)[
 			'sticker_srl' => $sticker_srl,
-			'sticker_file_srl' => $file_srl,
+			'sticker_file_srl' => $sticker_file_srl,
 			'file_srl' => $file_srl,
 			'member_srl' => $logged_info->member_srl,
 			'uploaded_filename' => $uploaded_filename,
@@ -1528,7 +1619,7 @@ class stickerController extends sticker
 			//sticker_files테이블 갱신전 기존 파일 삭제
 			$this->_deleteFile($origin_obj->file_srl);
 			$this->_updateStickerFileInfo($origin_obj->sticker_file_srl, $file_srl, $validated->source_filename, $uploaded_filename, $origin_obj->no);
-			$this->_queueImageProcessing($origin_obj->sticker_srl, $file_srl, $uploaded_filename, $validated->source_filename);
+			$this->_queueImageProcessing($origin_obj->sticker_srl, $origin_obj->sticker_file_srl, $file_srl, $uploaded_filename, $validated->source_filename);
 			return true;
 		}
 
@@ -1703,13 +1794,17 @@ class stickerController extends sticker
 		//판매자 포인트 설정
 		if ($return_percent > 0 && $return_percent <= 100)
 		{
-			$oPointController->setPoint($sticker_member_srl, $price * $return_percent / 100, 'add');
+			$output = $oPointController->setPoint($sticker_member_srl, $price * $return_percent / 100, 'add');
+			if (!$output->toBool())
+			{
+				return false;
+			}
 		}
 
 		//구매자 포인트 설정
-		$oPointController->setPoint($member_srl, $price, 'minus');
+		$output = $oPointController->setPoint($member_srl, $price, 'minus');
 
-		return true;
+		return $output->toBool();
 	}
 
 	function _increaseStickerBuyCount($sticker_srl)
@@ -1757,7 +1852,9 @@ class stickerController extends sticker
 		$args->member_srl = $member_srl;
 		$args->sticker_file_srl = $sticker_file_srl;
 		$output = executeQuery('sticker.getStickerFileByStickerFileSrl', $args);
-		return (!$output->toBool() || empty($output->data)) ? FALSE : TRUE;
+
+		// 스티커와 파일 정보가 일치하는지 확인한다.
+		return $output->toBool() && !empty($output->data) && (int)$output->data->sticker_srl === (int)$sticker_srl;
 	}
 
 	function _checkUsableSticker($sticker_srl)
@@ -1922,14 +2019,34 @@ class stickerController extends sticker
 
 	function _deleteStickerFiles($sticker_srl)
 	{ // file_parent_srl
+		$this->_deletePosters(FileModel::getFiles($sticker_srl));
+
 		$oFileController = FileController::getInstance();
 		$output = $oFileController->deleteFiles($sticker_srl);
 
 		$this->_deleteStickerFilesDB($sticker_srl);
 	}
 
+	/**
+	 * MP4 스티커와 같은 이름으로 저장된 포스터(.webp)를 삭제한다.
+	 * files 테이블에 등록되지 않은 파일이므로 코어의 파일 삭제로는 지워지지 않는다.
+	 */
+	function _deletePosters($files)
+	{
+		foreach ($files as $file)
+		{
+			$url = $file->uploaded_filename ?? '';
+			if (str_ends_with($url, '.mp4'))
+			{
+				FileHandler::removeFile(substr($url, 0, -4) . '.webp');
+			}
+		}
+	}
+
 	function _deleteFile($file_srl)
 	{
+		$this->_deletePosters(array(FileModel::getFile($file_srl)));
+
 		$oFileController = FileController::getInstance();
 		return $oFileController->deleteFile($file_srl);
 	}
