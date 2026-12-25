@@ -107,7 +107,9 @@ class sticker extends ModuleObject
 			return true;
 		}
 
-		return false;
+		// 알림 스티커 표시용 트리거가 없으면 업데이트가 필요하다. 등록은 업데이트 시 코어가 module.xml을 기준으로 처리한다.
+		return !ModuleModel::getTrigger('ncenterlite._insertNotify', 'sticker', 'Controllers\EventHandlers', 'afterInsertNotify', 'after')
+			|| !ModuleModel::getTrigger('layout', 'sticker', 'Controllers\EventHandlers', 'beforeLayout', 'before');
 	}
 
 	function moduleUpdate()

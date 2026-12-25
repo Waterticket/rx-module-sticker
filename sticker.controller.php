@@ -334,6 +334,10 @@ class stickerController extends sticker
 		{
 			$obj = $temp_output;
 		}
+		if (Context::getResponseMethod() === 'HTML')
+		{
+			$obj = Rhymix\Modules\Sticker\Controllers\EventHandlers::getInstance()->replaceNotifyMarkers((string)$obj);
+		}
 		return $this->createObject();
 	}
 

@@ -364,8 +364,11 @@
 	<item name="stkr_notify_message_type_text">
 		<value xml:lang="ko"><![CDATA[스티커 메세지]]></value>
 	</item>
+	<item name="stkr_notify_message_type_media">
+		<value xml:lang="ko"><![CDATA[스티커 이미지/동영상]]></value>
+	</item>
 	<item name="cmd_notify_message_type">
-		<value xml:lang="ko"><![CDATA[스티커로만 작성된 댓글의 알림 메세지에 {@sticker:...} 코드가 그대로 노출되지 않도록 표시 방식을 설정합니다.<BR>'사용 안 함'은 기존과 동일하게 원본 코드를 그대로 표시하고, '스티커 메세지'는 [스티커] 문구로 바꿔서 표시합니다.]]></value>
+		<value xml:lang="ko"><![CDATA[스티커로만 작성된 댓글의 알림 메세지에 {@sticker:...} 코드가 그대로 노출되지 않도록 표시 방식을 설정합니다.<BR>'사용 안 함'은 기존과 동일하게 원본 코드를 그대로 표시하고, '스티커 메세지'는 [스티커] 문구로 바꿔서 표시합니다.<BR>'스티커 이미지/동영상'은 웹 알림 목록에 실제 스티커를 표시하며, 푸시·SMS·메일은 [스티커] 문구로 발송합니다. 설정 이후에 생성된 알림부터 적용됩니다.]]></value>
 	</item>
 
 </lang>
