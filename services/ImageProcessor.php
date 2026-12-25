@@ -219,7 +219,7 @@ class ImageProcessor
 
 	/**
 	 * 움직이는 GIF를 MP4로 변환한다 - modules/file/file.controller.php::adjustUploadedImage()의
-	 * gif2mp4 변환(1229, 1345-1372줄)과 동일한 조건·ffmpeg 옵션을 사용한다. 다만 활성화 여부는
+	 * gif2mp4 변환(1229, 1345-1372줄)과 동일한 조건·인코딩 옵션을 사용한다. 다만 크기는 maxPx 정사각형으로 크롭하고, 활성화 여부는
 	 * file 모듈의 전역 image_autoconv가 아니라 스티커 자체 설정($module_config->gif2mp4)을 따른다.
 	 *
 	 * ffmpeg 실행 파일 경로는 file 모듈 설정(FileModel::getFileConfig()->ffmpeg_command)을 그대로
@@ -255,7 +255,9 @@ class ImageProcessor
 		$command = Security::sanitize($file_config->ffmpeg_command, 'command');
 		$command .= ' -nostdin -i ' . escapeshellarg($uploaded_filename);
 		$command .= ' -movflags +faststart -pix_fmt yuv420p -c:v libx264 -crf 23';
-		$command .= sprintf(' -vf "scale=%d:%d"', $width, $height);
+		// 비율을 유지한 채 정사각형을 꽉 채우고 넘치는 부분은 중앙 기준으로 잘라낸다(resizeGIF()의
+		// fill_crop, 아래 포스터의 fill과 동일한 결과). setsar=1은 픽셀 비율을 1:1로 고정한다.
+		$command .= sprintf(' -vf "scale=%1$d:%2$d:force_original_aspect_ratio=increase,crop=%1$d:%2$d,setsar=1"', $width, $height);
 		$command .= ' ' . escapeshellarg($output_name);
 		if (!\RX_WINDOWS && !empty($file_config->ffmpeg_timeout) && $file_config->ffmpeg_timeout > 0)
 		{
