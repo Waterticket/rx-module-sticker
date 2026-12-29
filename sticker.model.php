@@ -242,6 +242,104 @@ class stickerModel extends sticker
 		$this->add('stickers', $resolved);
 	}
 
+	/**
+	 * 스티커 코드에 해당하는 표시 정보를 JSON으로 반환한다. (서드파티 연동용)
+	 *
+	 * 이미 작성된 스티커를 보여주기 위한 기능이므로 구매 여부는 검사하지 않는다.
+	 * 작성 시 사용 권한은 resolveStickers로 확인한다.
+	 */
+	function getStickerMediaList(){
+		$codes = Context::get('stickers');
+		if(!is_string($codes) || !preg_match_all('/[0-9]+\|[0-9]+/', $codes, $matches)){
+			return $this->createObject(-1, 'invalid_sticker');
+		}
+		if(count(array_unique($matches[0])) > 200){
+			return $this->createObject(-1, 'msg_invalid_request');
+		}
+
+		$this->add('stickers', array_values($this->getStickerMediaByCodes($matches[0])));
+	}
+
+	/**
+	 * 스티커 코드에 해당하는 표시 정보를 쿼리 한 번으로 불러온다.
+	 *
+	 * 같은 요청에서 이미 불러온 스티커는 다시 조회하지 않는다.
+	 *
+	 * @param string|array $codes "30146|30153", "{@sticker:30146|30153}", 코드가 포함된 본문 또는 그 배열
+	 * @return array "스티커번호|파일번호"를 키로 하는 배열. 삭제되거나 정지된 스티커는 valid가 false이다.
+	 */
+	function getStickerMediaByCodes($codes){
+		static $cache = array();
+
+		preg_match_all('/([0-9]+)\|([0-9]+)/', implode(',', (array)$codes), $matches, PREG_SET_ORDER);
+		$result = array();
+		$file_srls = array();
+		foreach($matches as $match){
+			$code = (int)$match[1] . '|' . (int)$match[2];
+			$result[$code] = $cache[$code] ?? null;
+			if(!$result[$code]) $file_srls[$code] = (int)$match[2];
+		}
+		if(!$file_srls) return $result;
+
+		$output = executeQueryArray('sticker.getStickersByStickerFileSrls', ['sticker_file_srls' => array_values(array_unique($file_srls))]);
+		if(!$output->toBool()){
+			throw new Rhymix\Framework\Exceptions\QueryError($output->getMessage());
+		}
+		$rows = array_column($output->data, null, 'sticker_file_srl');
+
+		foreach($file_srls as $code => $sticker_file_srl){
+			$obj = new stdClass();
+			$obj->code = $code;
+			$obj->sticker_srl = (int)$code;
+			$obj->sticker_file_srl = $sticker_file_srl;
+			$row = $rows[$sticker_file_srl] ?? null;
+			$obj->valid = $row && (int)$row->sticker_srl === $obj->sticker_srl && $row->status !== 'STOP';
+			if($obj->valid){
+				$media = $this->_getStickerMedia($row);
+				$obj->title = $row->title;
+				$obj->type = $media->type;
+				// JSON 응답이나 하위 경로에서도 쓸 수 있도록 ./files/... 형식을 사이트 기준 절대 경로로 바꾼다.
+				$obj->url = preg_replace('!^\./!', \RX_BASEURL, $media->url);
+				$obj->poster = preg_replace('!^\./!', \RX_BASEURL, $media->poster);
+				$obj->link = getNotEncodedUrl('', 'mid', 'sticker', 'sticker_srl', $obj->sticker_srl);
+			}
+			$result[$code] = $cache[$code] = $obj;
+		}
+
+		return $result;
+	}
+
+	/**
+	 * HTML에 포함된 모든 {@sticker:스티커번호|파일번호} 코드를 스티커 이미지 또는 동영상으로 치환한다.
+	 *
+	 * 코드 외의 내용은 그대로 반환하므로, 일반 텍스트는 먼저 escape()한 뒤 넘겨야 한다.
+	 *
+	 * @param string $content
+	 * @param int $size 가로, 세로 크기(px)
+	 * @return string
+	 */
+	function replaceStickerCodes($content, $size = 140){
+		$content = (string)$content;
+		$regexp = '/{@sticker:([0-9]+)\|([0-9]+)}/i';
+		if(!preg_match_all($regexp, $content, $matches)) return $content;
+
+		$stickers = $this->getStickerMediaByCodes($matches[0]);
+		return preg_replace_callback($regexp, function($match) use($stickers, $size){
+			$sticker = $stickers[(int)$match[1] . '|' . (int)$match[2]];
+			if(!$sticker->valid) return $this->getConfig()->deleted_sticker ?? '';
+
+			$title = escape($sticker->title, false);
+			$link = escape($sticker->link, false);
+			if(!empty($_COOKIE['txtmode'])) return sprintf('<a href="%s">(%s)</a>', $link, $title);
+
+			$style = 'width:100%;height:100%;object-fit:cover;display:block';
+			$media = $sticker->type === 'video'
+				? sprintf('<video src="%s" poster="%s" aria-label="%s" autoplay muted loop playsinline preload="metadata" style="%s"></video>', escape($sticker->url, false), escape($sticker->poster, false), $title, $style)
+				: sprintf('<img src="%s" alt="%s" style="%s" />', escape($sticker->url, false), $title, $style);
+			return sprintf('<a href="%s" title="%s" style="display:inline-block;width:%dpx;height:%dpx;border-radius:3px;overflow:hidden;vertical-align:middle">%s</a>', $link, $title, $size, $size, $media);
+		}, $content);
+	}
+
 	function _getPickerPack($sticker_srl){
 		$sticker = $this->getSticker($sticker_srl);
 		if(!$sticker || $sticker->status === 'STOP') return false;

@@ -23,6 +23,7 @@
         <action name="getStickerPickerList" type="model" />
         <action name="getStickerElemList" type="model" />
         <action name="resolveStickers" type="model" />
+        <action name="getStickerMediaList" type="model" />
 
         <action name="dispStickerList" type="view" index="true">
 			<route route="$sticker_srl:int" />
